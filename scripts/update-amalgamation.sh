@@ -11,13 +11,17 @@
 #
 # Only what's needed to compile libvsql is copied: libvsql.c (which has all of
 # libvsql's C, including the garbage collector, for every OS and architecture),
-# libvsql.h and the licenses. vsql/cgo_flags.go is generated from the libraries
+# libvsql.h, the licenses and VSQL_VERSION (the version of vsql, so it can be
+# seen in the repository). vsql/cgo_flags.go is generated from the libraries
 # in vsql.mk, which are the ones that V used to link libvsql on each OS and
 # architecture.
 #
 # internal/amalgamation isn't a Go package, since cgo would compile each .c file
 # in it on its own. Instead, libvsql.c in the vsql package includes the one in
-# internal/amalgamation.
+# internal/amalgamation. Go doesn't know about a file that's included from
+# outside the package, so it would keep using the libvsql it compiled before
+# (including from a cache on CI). vsql/cgo_flags.go has the version and the
+# SHA-256 of libvsql.c and libvsql.h, so that it changes whenever they do.
 
 set -euo pipefail
 
@@ -50,11 +54,31 @@ if [ ! -f "$source/libvsql.h" ] || [ ! -f "$source/libvsql.c" ] || [ ! -f "$sour
   exit 1
 fi
 
+
 rm -rf "$out"
 mkdir -p "$out"
-for name in libvsql.c libvsql.h LICENSE LICENSE-V; do
-  cp "$source/$name" "$out/"
+for name in libvsql.c libvsql.h LICENSE LICENSE-V VSQL_VERSION; do
+  if [ -f "$source/$name" ]; then
+    cp "$source/$name" "$out/"
+  fi
 done
+
+# VSQL_VERSION is the version of vsql (it isn't in amalgamations before
+# v1.8.45, which have it in the name of the folder the zip unzips to, such as
+# vsql-v1.2.3-amalgamation).
+if [ -f "$out/VSQL_VERSION" ]; then
+  version="$(cat "$out/VSQL_VERSION")"
+else
+  version="$(basename "$source" | sed -n 's/^vsql-\(.*\)-amalgamation$/\1/p')"
+fi
+
+sha256() {
+  if command -v sha256sum > /dev/null; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
 
 # The #cgo lines for each OS and architecture in vsql.mk. libvsql.c defines
 # everything it needs itself, so there are only libraries.
@@ -65,7 +89,11 @@ flags="$root/vsql/cgo_flags.go"
   echo "package vsql"
   echo
   echo "// The libraries that V used to link libvsql, from the vsql.mk file of the"
-  echo "// amalgamation."
+  echo "// amalgamation of vsql ${version:-(unknown version)}:"
+  echo "//"
+  for name in libvsql.c libvsql.h; do
+    echo "//   $name SHA-256 $(sha256 "$out/$name")"
+  done
   echo
   sed -n 's/^ifeq (\$(VSQL_OS)_\$(VSQL_ARCH),\(.*\))$/\1/p' "$source/vsql.mk" |
     while read -r os_arch; do

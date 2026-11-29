@@ -13,14 +13,30 @@ package vsql
 // void*, which is an error from GCC 14 unless -Wno-int-conversion is given.
 
 // #cgo CFLAGS: -I${SRCDIR}/../internal/amalgamation -std=gnu11 -w -Wno-int-conversion
+// #include <stdint.h>
 // #include <stdlib.h>
 // #include "libvsql.h"
 // void vsql_gc_after_go_init(void);
+//
+// // vsqlGoFunction and vsqlGoTable are exported by this file. The UserData of
+// // each is a cgo.Handle of the Go function, which C keeps as an integer.
+// extern SQLRETURN vsqlGoFunction(VSQLHFUNC, SQLSMALLINT, SQLPOINTER);
+// extern SQLRETURN vsqlGoTable(VSQLHTABLE, SQLINTEGER, SQLPOINTER);
+//
+// static SQLRETURN vsql_create_function(SQLHDBC dbc, char *create_function, uintptr_t h) {
+//   return VSQLCreateFunction(dbc, (SQLCHAR *)create_function, SQL_NTS, vsqlGoFunction, (SQLPOINTER)h);
+// }
+//
+// static SQLRETURN vsql_create_virtual_table(SQLHDBC dbc, char *create_table, uintptr_t h) {
+//   return VSQLCreateVirtualTable(dbc, (SQLCHAR *)create_table, SQL_NTS, vsqlGoTable, (SQLPOINTER)h);
+// }
 import "C"
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+	"runtime/cgo"
 	"unsafe"
 )
 
@@ -43,15 +59,19 @@ func init() {
 // memory) are called through these variables, so that tests can make them
 // fail.
 var (
-	allocEnv      = allocEnvHandle
-	allocDbc      = envHandle.allocDbc
-	setAutocommit = dbcHandle.setAutocommit
-	getInfoString = dbcHandle.getInfoString
-	paramTypes    = stmtHandle.paramTypes
-	descCount     = descHandle.count
-	descSmallint  = descHandle.smallint
-	numResultCols = stmtHandle.numResultCols
-	describeCol   = stmtHandle.describeCol
+	allocEnv         = allocEnvHandle
+	allocDbc         = envHandle.allocDbc
+	setAutocommit    = dbcHandle.setAutocommit
+	getInfoString    = dbcHandle.getInfoString
+	paramTypes       = stmtHandle.paramTypes
+	descCount        = descHandle.count
+	descSmallint     = descHandle.smallint
+	numResultCols    = stmtHandle.numResultCols
+	describeCol      = stmtHandle.describeCol
+	getArgument      = routineHandle.getArgument
+	describeArgument = routineHandle.describeArgument
+	addRow           = routineHandle.addRow
+	endTable         = routineHandle.endTable
 )
 
 // check is the error for a return code, with the diagnostics of the handle.
@@ -760,4 +780,200 @@ type param struct {
 	f float64
 	s string
 	b []byte
+}
+
+// createFunction registers an SQL function on the connection, which calls
+// vsqlGoFunction with the *function of f.
+func (h dbcHandle) createFunction(createFunction string, f cgo.Handle) error {
+	p := C.CString(createFunction)
+	defer C.free(unsafe.Pointer(p))
+
+	return h.check(C.vsql_create_function(C.SQLHDBC(h), p, C.uintptr_t(f)))
+}
+
+// createVirtualTable registers a virtual table on the connection, which calls
+// vsqlGoTable with the *virtualTable of t.
+func (h dbcHandle) createVirtualTable(createTable string, t cgo.Handle) error {
+	p := C.CString(createTable)
+	defer C.free(unsafe.Pointer(p))
+
+	return h.check(C.vsql_create_virtual_table(C.SQLHDBC(h), p, C.uintptr_t(t)))
+}
+
+// routineHandle is a VSQLHFUNC (a call of an SQL function) or a VSQLHTABLE (a
+// read of a virtual table), which is only valid while the Go function runs.
+type routineHandle C.SQLINTEGER
+
+// errRoutineFailed is returned when a VSQL routine fails while a Go function
+// runs. libvsql keeps the routine's exception condition, which the statement
+// fails with.
+var errRoutineFailed = errors.New("vsql: routine failed")
+
+//export vsqlGoFunction
+func vsqlGoFunction(call C.VSQLHFUNC, argumentCount C.SQLSMALLINT, userData C.SQLPOINTER) C.SQLRETURN {
+	f := cgo.Handle(uintptr(userData)).Value().(*function)
+
+	return routineHandle(call).returnCode(f.call(routineHandle(call), int(argumentCount)))
+}
+
+//export vsqlGoTable
+func vsqlGoTable(table C.VSQLHTABLE, batch C.SQLINTEGER, userData C.SQLPOINTER) C.SQLRETURN {
+	t := cgo.Handle(uintptr(userData)).Value().(*virtualTable)
+
+	return routineHandle(table).returnCode(t.read(routineHandle(table), int(batch)))
+}
+
+// returnCode is what a Go function returns to libvsql. An error that isn't
+// from a VSQL routine is set as the exception condition: an *Error keeps its
+// SQLSTATE and message, anything else is 38000 (external routine exception).
+// If the SQLSTATE isn't valid for an exception condition, VSQLSetError fails,
+// and the statement fails with its error (HY024) instead.
+func (h routineHandle) returnCode(err error) C.SQLRETURN {
+	if err == nil {
+		return C.SQL_SUCCESS
+	}
+	if err != errRoutineFailed {
+		sqlstate, message := string(ExternalRoutineError), err.Error()
+		var e *Error
+		if errors.As(err, &e) {
+			sqlstate, message = string(e.SQLState), e.Message
+		}
+		s := C.CString(sqlstate)
+		defer C.free(unsafe.Pointer(s))
+		m := C.CString(message)
+		defer C.free(unsafe.Pointer(m))
+		C.VSQLSetError(C.VSQLHFUNC(h), (*C.SQLCHAR)(unsafe.Pointer(s)), (*C.SQLCHAR)(unsafe.Pointer(m)), C.SQL_NTS)
+	}
+
+	return C.SQL_ERROR
+}
+
+// describeArgument is the type of parameter n (from 1) of a call.
+func (h routineHandle) describeArgument(n int) (int, error) {
+	var dataType, decimalDigits C.SQLSMALLINT
+	var size C.SQLINTEGER
+	if C.VSQLDescribeArgument(C.VSQLHFUNC(h), C.SQLSMALLINT(n), &dataType, &size, &decimalDigits) != C.SQL_SUCCESS {
+		return 0, errRoutineFailed
+	}
+
+	return int(dataType), nil
+}
+
+// getArgument gets argument n (from 1) of a call as targetType into the
+// length octets at value. It's the length of the whole value, or
+// SQL_NULL_DATA.
+func (h routineHandle) getArgument(n, targetType int, value unsafe.Pointer, length int) (int, error) {
+	var ind C.SQLINTEGER
+	rc := C.VSQLGetArgument(C.VSQLHFUNC(h), C.SQLSMALLINT(n), C.SQLSMALLINT(targetType),
+		C.SQLPOINTER(value), C.SQLINTEGER(length), &ind)
+	if rc != C.SQL_SUCCESS && rc != C.SQL_SUCCESS_WITH_INFO {
+		return 0, errRoutineFailed
+	}
+
+	return int(ind), nil
+}
+
+// argument is argument n (from 1) of a call, as the Go value of a column of
+// dataType (or a string, if it's 0). Unlike SQLGetData, VSQLGetArgument gets
+// the whole value each time, so a string that doesn't fit is got again with a
+// buffer that's large enough.
+func (h routineHandle) argument(n, dataType int) (driver.Value, error) {
+	switch dataType {
+	case typeSmallint, typeInteger, typeBigint:
+		var v C.SQLBIGINT
+		ind, err := getArgument(h, n, C.SQL_BIGINT, unsafe.Pointer(&v), 0)
+		if err != nil || ind == C.SQL_NULL_DATA {
+			return nil, err
+		}
+		return int64(v), nil
+	case typeReal, typeFloat, typeDouble:
+		var v C.SQLDOUBLE
+		ind, err := getArgument(h, n, C.SQL_DOUBLE, unsafe.Pointer(&v), 0)
+		if err != nil || ind == C.SQL_NULL_DATA {
+			return nil, err
+		}
+		return float64(v), nil
+	}
+
+	binary := dataType == typeBinary || dataType == typeVarbinary || dataType == typeBlob
+	targetType := C.SQL_CHAR
+	if binary {
+		targetType = C.SQL_BINARY
+	}
+	buf := make([]byte, 256)
+	for {
+		ind, err := getArgument(h, n, targetType, unsafe.Pointer(&buf[0]), len(buf))
+		if err != nil || ind == C.SQL_NULL_DATA {
+			return nil, err
+		}
+		if binary && ind <= len(buf) {
+			return buf[:ind:ind], nil
+		}
+		// A string is null terminated.
+		if !binary && ind < len(buf) {
+			return parse(string(buf[:ind]), dataType)
+		}
+		buf = make([]byte, ind+1)
+	}
+}
+
+// set sets the result of a call (column 0) or a column (from 1) of the row
+// that's being built by a read, which is cast to its type.
+func (h routineHandle) set(column int, p param) error {
+	var value unsafe.Pointer
+	var ind C.SQLINTEGER
+	switch {
+	case p.null:
+		ind = C.SQL_NULL_DATA
+	case p.valueType == valueBigint:
+		v := C.SQLBIGINT(p.i)
+		value = unsafe.Pointer(&v)
+	case p.valueType == valueDouble:
+		v := C.SQLDOUBLE(p.f)
+		value = unsafe.Pointer(&v)
+	case p.valueType == valueBinary:
+		// The value needs a buffer, even if its length is 0.
+		b := make([]byte, max(len(p.b), 1))
+		copy(b, p.b)
+		value = unsafe.Pointer(&b[0])
+		ind = C.SQLINTEGER(len(p.b))
+	default:
+		// A length of 0 isn't allowed, so an empty string is null-terminated
+		// instead.
+		b := []byte(p.s + "\x00")
+		value = unsafe.Pointer(&b[0])
+		ind = C.SQLINTEGER(len(p.s))
+		if len(p.s) == 0 {
+			ind = C.SQL_NTS
+		}
+	}
+
+	var rc C.SQLRETURN
+	if column == 0 {
+		rc = C.VSQLSetResult(C.VSQLHFUNC(h), C.SQLSMALLINT(p.valueType), C.SQLPOINTER(value), ind)
+	} else {
+		rc = C.VSQLSetColumn(C.VSQLHTABLE(h), C.SQLSMALLINT(column), C.SQLSMALLINT(p.valueType),
+			C.SQLPOINTER(value), ind)
+	}
+	if rc != C.SQL_SUCCESS {
+		return errRoutineFailed
+	}
+
+	return nil
+}
+
+func (h routineHandle) addRow() error {
+	if C.VSQLAddRow(C.VSQLHTABLE(h)) != C.SQL_SUCCESS {
+		return errRoutineFailed
+	}
+
+	return nil
+}
+
+func (h routineHandle) endTable() error {
+	if C.VSQLEndTable(C.VSQLHTABLE(h)) != C.SQL_SUCCESS {
+		return errRoutineFailed
+	}
+
+	return nil
 }

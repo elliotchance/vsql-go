@@ -58,6 +58,7 @@ const (
 	InvalidCursorNameClass                       SQLStateClass = "34"
 	InvalidConditionNumberClass                  SQLStateClass = "35"
 	CursorSensitivityExceptionClass              SQLStateClass = "36"
+	ExternalRoutineExceptionClass                SQLStateClass = "38"
 	SavepointExceptionClass                      SQLStateClass = "3B"
 	InvalidCatalogNameClass                      SQLStateClass = "3D"
 	InvalidSchemaNameClass                       SQLStateClass = "3F"
@@ -163,6 +164,10 @@ const (
 
 	// Class 36: cursor sensitivity exception.
 	CursorSensitivityRequestRejectedError SQLState = "36001"
+
+	// Class 38: external routine exception (the error of a Go function that
+	// isn't an *Error, see Connector.CreateFunction).
+	ExternalRoutineError SQLState = "38000"
 
 	// Class 3B: savepoint exception.
 	InvalidSavepointSpecificationError SQLState = "3B001"

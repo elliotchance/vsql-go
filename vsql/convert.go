@@ -88,12 +88,7 @@ func toParam(v driver.Value, dataType int) (param, error) {
 		// A time zone displacement is only hours and minutes, so a value with
 		// seconds in its offset (such as local mean time before 1900) is also
 		// sent in UTC, unless it's a DATE.
-		_, offset := v.Zone()
-		if dataType == typeTimestamp || dataType == typeTime ||
-			(offset%60 != 0 && dataType != typeDate) {
-			v = v.UTC()
-		}
-		s := v.Format(layoutParameter)
+		s := paramTime(v, dataType).Format(layoutParameter)
 		return param{
 			valueType:     valueChar,
 			parameterType: typeTimestampWithTimezone,
@@ -124,6 +119,18 @@ func toParam(v driver.Value, dataType int) (param, error) {
 	}
 
 	return param{}, fmt.Errorf("unsupported type %T", v)
+}
+
+// paramTime is a time.Time for a parameter of dataType, which is in UTC for a
+// TIMESTAMP or TIME, or when its offset has seconds (see toParam).
+func paramTime(t time.Time, dataType int) time.Time {
+	_, offset := t.Zone()
+	if dataType == typeTimestamp || dataType == typeTime ||
+		(offset%60 != 0 && dataType != typeDate) {
+		return t.UTC()
+	}
+
+	return t
 }
 
 // stringParam is a CHARACTER VARYING as long as the string (which can't be 0).

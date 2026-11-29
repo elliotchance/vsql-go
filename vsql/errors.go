@@ -38,6 +38,12 @@ type Error struct {
 	CursorName string
 }
 
+// NewError returns an *Error with a SQLSTATE and message, such as for a custom
+// function or virtual table to fail with (see Connector.CreateFunction).
+func NewError(sqlState SQLState, message string) *Error {
+	return &Error{SQLState: sqlState, Message: message}
+}
+
 func (e *Error) Error() string {
 	return fmt.Sprintf("vsql: %s (SQLSTATE %s)", e.Message, e.SQLState)
 }
