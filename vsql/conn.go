@@ -16,6 +16,10 @@ type conn struct {
 	dbc    dbcHandle
 	inTx   bool
 	closed bool
+
+	// isolation is the isolation level of sql.LevelDefault (see
+	// WithIsolationLevel).
+	isolation sql.IsolationLevel
 }
 
 var (
@@ -29,7 +33,9 @@ var (
 	_ driver.NamedValueChecker  = (*conn)(nil)
 )
 
-func connect(name string) (_ *conn, err error) {
+// connect opens a connection, after it sets the connection attributes, which
+// can only be set before SQLConnect.
+func connect(name string, attrs ...connectAttr) (_ *conn, err error) {
 	c := &conn{}
 	if c.env, err = allocEnv(); err != nil {
 		return nil, err
@@ -37,6 +43,13 @@ func connect(name string) (_ *conn, err error) {
 	if c.dbc, err = allocDbc(c.env); err != nil {
 		_ = c.env.free()
 		return nil, err
+	}
+	for _, attr := range attrs {
+		if err = c.dbc.setAttr(attr.attribute, attr.value); err != nil {
+			_ = c.dbc.free()
+			_ = c.env.free()
+			return nil, err
+		}
 	}
 	if err = c.dbc.connect(name); err != nil {
 		_ = c.dbc.free()
@@ -84,7 +97,7 @@ func (c *conn) Begin() (driver.Tx, error) {
 
 // BeginTx starts a transaction. The default isolation level is SERIALIZABLE,
 // the same as vsql's (and the SQL standard's) default for every other
-// transaction. REPEATABLE READ is also SERIALIZABLE in vsql, and READ
+// transaction, unless the connector has WithIsolationLevel. REPEATABLE READ is also SERIALIZABLE in vsql, and READ
 // UNCOMMITTED transactions are always READ ONLY.
 func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	if err := ctx.Err(); err != nil {
@@ -96,21 +109,17 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		accessMode = transactionReadOnly
 	}
 
-	var isolationLevel int
-	switch sql.IsolationLevel(opts.Isolation) {
-	case sql.LevelReadCommitted:
-		isolationLevel = transactionReadCommitted
-	case sql.LevelReadUncommitted:
-		// READ WRITE can't be used with READ UNCOMMITTED.
+	level := sql.IsolationLevel(opts.Isolation)
+	if level == sql.LevelDefault {
+		level = c.isolation
+	}
+	isolationLevel, ok := isolationLevels[level]
+	if !ok {
+		return nil, fmt.Errorf("vsql: isolation level %s is not supported", level)
+	}
+	// READ WRITE can't be used with READ UNCOMMITTED.
+	if level == sql.LevelReadUncommitted {
 		accessMode = transactionReadOnly
-		isolationLevel = transactionReadUncommitted
-	case sql.LevelRepeatableRead:
-		isolationLevel = transactionRepeatableRead
-	case sql.LevelDefault, sql.LevelSerializable:
-		isolationLevel = transactionSerializable
-	default:
-		return nil, fmt.Errorf("vsql: isolation level %s is not supported",
-			sql.IsolationLevel(opts.Isolation))
 	}
 
 	if err := c.dbc.startTran(accessMode, isolationLevel); err != nil {

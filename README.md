@@ -57,6 +57,17 @@ What the driver supports beyond the basics:
   }
   ```
 
+- Connection options (the lock timeout, the `CREATE INDEX` timeout, the default
+  isolation level, the cache size, the page size and `F_FULLFSYNC` on macOS)
+  are set with a connector:
+
+  ```go
+  c := vsql.NewConnector("test.vsql",
+  	vsql.WithLockTimeout(time.Second),
+  	vsql.WithCacheSize(10000))
+  db := sql.OpenDB(c)
+  ```
+
 - `vsql.Build()` is the version of libvsql (and how it was built).
 
 ## Requirements
