@@ -140,6 +140,53 @@
 // level, the cache size, the page size of a new file and F_FULLFSYNC on macOS
 // (see https://vsql.readthedocs.io/en/latest/libvsql.h.html for each).
 //
+// # Functions
+//
+// A Connector can create an SQL function from a Go function on each
+// connection that it opens (see Connector.CreateFunction):
+//
+//	c := vsql.NewConnector("test.vsql")
+//
+//	// no_pennies rounds an amount to 0.05. It's NULL for NULL, and a negative
+//	// amount is an error.
+//	c.CreateFunction(`CREATE FUNCTION no_pennies(amount DOUBLE PRECISION)
+//		RETURNS DOUBLE PRECISION LANGUAGE C NO SQL EXTERNAL`,
+//		func(args []driver.Value) (driver.Value, error) {
+//			if args[0] == nil {
+//				return nil, nil // NULL
+//			}
+//			amount := args[0].(float64)
+//			if amount < 0 {
+//				return nil, vsql.NewError(vsql.NumericValueOutOfRangeError, "amount is negative")
+//			}
+//			return math.Round(amount/0.05) * 0.05, nil
+//		})
+//
+//	db := sql.OpenDB(c)
+//	rows, err := db.Query("SELECT product_name, no_pennies(price) AS total FROM products")
+//
+// # Virtual tables
+//
+// A Connector can also create a virtual table, whose rows are provided by a Go
+// function each time it's read (see Connector.CreateVirtualTable):
+//
+//	c := vsql.NewConnector("test.vsql")
+//	c.CreateVirtualTable(
+//		"CREATE VIRTUAL TABLE produce (name VARCHAR(50), price NUMERIC(5, 2), organic BOOLEAN, picked DATE)",
+//		func(batch int) ([][]driver.Value, bool, error) {
+//			return [][]driver.Value{
+//				{"Apple", "0.42", true, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)},
+//				{"Banana", "0.28", false, time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)},
+//				{"Avocado", "1.67", true, nil}, // picked is NULL
+//			}, true, nil
+//		})
+//
+//	db := sql.OpenDB(c)
+//
+//	// Apple 0.42 2026-11-20
+//	// Avocado 1.67 NULL
+//	rows, err := db.Query("SELECT name, price, picked FROM produce WHERE organic ORDER BY price")
+//
 // # Build
 //
 // Build describes the version of libvsql that's compiled into the package.
@@ -149,6 +196,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"sync"
 )
 
 func init() {
@@ -175,7 +223,10 @@ func (d *Driver) OpenConnector(name string) (driver.Connector, error) {
 	return NewConnector(name), nil
 }
 
-// Connector connects to a database. It can be used with sql.OpenDB.
+// Connector connects to a database. It can be used with sql.OpenDB. It sets
+// its connection options (see NewConnector), and creates SQL functions and
+// virtual tables (see CreateFunction and CreateVirtualTable), on each
+// connection.
 type Connector struct {
 	name string
 
@@ -187,6 +238,10 @@ type Connector struct {
 	// err is the error of an option that isn't valid, which is the error of
 	// each connection.
 	err error
+
+	mu        sync.Mutex
+	functions []*function
+	tables    []*virtualTable
 }
 
 // NewConnector is a connector for a database file, or ":memory:", with
@@ -209,11 +264,19 @@ func (c *Connector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, c.err
 	}
 
+	c.mu.Lock()
+	functions, tables := c.functions, c.tables
+	c.mu.Unlock()
+
 	conn, err := connect(c.name, c.attrs...)
 	if err != nil {
 		return nil, err
 	}
 	conn.isolation = c.isolation
+	if err := conn.register(functions, tables); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 
 	return conn, nil
 }

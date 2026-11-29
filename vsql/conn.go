@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime/cgo"
 )
 
 // conn is a connection, which has its own environment so that it can be used
@@ -20,6 +21,10 @@ type conn struct {
 	// isolation is the isolation level of sql.LevelDefault (see
 	// WithIsolationLevel).
 	isolation sql.IsolationLevel
+
+	// handles are the UserData of the functions and virtual tables that are
+	// registered on the connection (see register).
+	handles []cgo.Handle
 }
 
 var (
@@ -75,6 +80,9 @@ func (c *conn) Close() error {
 		errs = append(errs, c.dbc.endTran(false))
 	}
 	errs = append(errs, c.dbc.disconnect(), c.dbc.free(), c.env.free())
+	for _, h := range c.handles {
+		h.Delete()
+	}
 
 	return errors.Join(errs...)
 }

@@ -70,6 +70,63 @@ What the driver supports beyond the basics:
 
 - `vsql.Build()` is the version of libvsql (and how it was built).
 
+## Custom functions
+
+A Go function can be an SQL function, which is created with a
+`CREATE FUNCTION` statement whose body is `EXTERNAL` (with `LANGUAGE C` and
+`NO SQL`). It gets a value for each argument (`nil` for a NULL, unless the
+function is `RETURNS NULL ON NULL INPUT`), and returns the result (`nil` for a
+NULL) or an error. A `*vsql.Error` (made with `vsql.NewError`) fails the
+statement with its SQLSTATE, and any other error is SQLSTATE 38000:
+
+```go
+c := vsql.NewConnector("test.vsql")
+
+// no_pennies rounds an amount to 0.05. It's NULL for NULL, and a negative
+// amount is an error.
+c.CreateFunction(`CREATE FUNCTION no_pennies(amount DOUBLE PRECISION)
+	RETURNS DOUBLE PRECISION LANGUAGE C NO SQL EXTERNAL`,
+	func(args []driver.Value) (driver.Value, error) {
+		if args[0] == nil {
+			return nil, nil // NULL
+		}
+		amount := args[0].(float64)
+		if amount < 0 {
+			return nil, vsql.NewError(vsql.NumericValueOutOfRangeError, "amount is negative")
+		}
+		return math.Round(amount/0.05) * 0.05, nil
+	})
+
+db := sql.OpenDB(c)
+rows, err := db.Query("SELECT product_name, no_pennies(price) AS total FROM products")
+```
+
+## Virtual tables
+
+A Go function can provide the rows of a virtual table each time it's read, which
+is created with a `CREATE VIRTUAL TABLE` statement. It's called with batch
+0, 1, 2, ... until it returns done, and each row has a value for each column
+(`nil` for a NULL):
+
+```go
+c := vsql.NewConnector("test.vsql")
+c.CreateVirtualTable(
+	"CREATE VIRTUAL TABLE produce (name VARCHAR(50), price NUMERIC(5, 2), organic BOOLEAN, picked DATE)",
+	func(batch int) ([][]driver.Value, bool, error) {
+		return [][]driver.Value{
+			{"Apple", "0.42", true, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)},
+			{"Banana", "0.28", false, time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)},
+			{"Avocado", "1.67", true, nil}, // picked is NULL
+		}, true, nil
+	})
+
+db := sql.OpenDB(c)
+
+// Apple 0.42 2026-11-20
+// Avocado 1.67 NULL
+rows, err := db.Query("SELECT name, price, picked FROM produce WHERE organic ORDER BY price")
+```
+
 ## Requirements
 
 cgo must be enabled (`CGO_ENABLED=1`, the default when building for the same
@@ -92,4 +149,9 @@ go test ./...
 ```
 
 Or give a version (`scripts/update-amalgamation.sh v1.2.3`), or a zip that has
-already been downloaded.
+already been downloaded. `internal/amalgamation/VSQL_VERSION` is the version of
+vsql that it's from (and `vsql.Build()` is the version at runtime).
+
+`vsql/cgo_flags.go` also has the version, and the SHA-256 of `libvsql.c` and
+`libvsql.h`. Go doesn't track a file that's included from outside the
+package, so that's what makes Go compile libvsql again when it changes.
