@@ -185,6 +185,25 @@ func (h dbcHandle) disconnect() error {
 	return h.check(C.SQLDisconnect(C.SQLHDBC(h)))
 }
 
+// Connection attributes for vsql's connection options (see Option).
+const (
+	attrLockTimeout        = C.SQL_ATTR_VSQL_LOCK_TIMEOUT
+	attrCreateIndexTimeout = C.SQL_ATTR_VSQL_CREATE_INDEX_TIMEOUT
+	attrIsolationLevel     = C.SQL_ATTR_VSQL_ISOLATION_LEVEL
+	attrCacheSize          = C.SQL_ATTR_VSQL_CACHE_SIZE
+	attrPageSize           = C.SQL_ATTR_VSQL_PAGE_SIZE
+	attrFullFsync          = C.SQL_ATTR_VSQL_FULL_FSYNC
+)
+
+// setAttr sets an SQLINTEGER connection attribute.
+func (h dbcHandle) setAttr(attribute int, value int32) error {
+	v := (*C.SQLINTEGER)(C.malloc(C.sizeof_SQLINTEGER))
+	defer C.free(unsafe.Pointer(v))
+	*v = C.SQLINTEGER(value)
+
+	return h.check(C.SQLSetConnectAttr(C.SQLHDBC(h), C.SQLINTEGER(attribute), C.SQLPOINTER(v), 0))
+}
+
 func (h dbcHandle) setAutocommit(on bool) error {
 	value := (*C.SQLINTEGER)(C.malloc(C.sizeof_SQLINTEGER))
 	defer C.free(unsafe.Pointer(value))
@@ -426,12 +445,16 @@ func (h stmtHandle) execute(ctx context.Context, params []param) error {
 			*(*C.SQLDOUBLE)(value) = C.SQLDOUBLE(p.f)
 			bufferLength = C.sizeof_SQLDOUBLE
 		case p.valueType == C.SQL_BINARY:
-			// A binary string isn't null-terminated, and its length can be 0
-			// (but it still needs a buffer).
+			// A binary string isn't null-terminated, but a length of 0 isn't
+			// allowed, so an empty one is a null-terminated buffer instead.
 			value = C.malloc(C.size_t(max(len(p.b), 1)))
 			copy(unsafe.Slice((*byte)(value), len(p.b)), p.b)
 			bufferLength = C.SQLINTEGER(len(p.b))
 			*ind = C.SQLINTEGER(len(p.b))
+			if len(p.b) == 0 {
+				*(*byte)(value) = 0
+				*ind = C.SQL_NTS
+			}
 		default:
 			value = C.CBytes([]byte(p.s + "\x00"))
 			bufferLength = C.SQLINTEGER(len(p.s) + 1)

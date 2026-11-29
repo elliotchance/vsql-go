@@ -18,13 +18,13 @@
 // # Transactions
 //
 // sql.LevelDefault is SERIALIZABLE, which is vsql's default (and the SQL
-// standard's), so it's the same as a statement outside a transaction. Only
-// one READ WRITE SERIALIZABLE transaction can be active at a time, so another
-// connection that changes the database waits for it to end (for up to 5
-// seconds, then it's a 40001 serialization failure, or until its context is
-// done). REPEATABLE READ
-// runs as SERIALIZABLE, READ UNCOMMITTED is always READ ONLY, and
-// sql.TxOptions.ReadOnly starts a READ ONLY transaction. See
+// standard's), so it's the same as a statement outside a transaction (both can
+// be changed with WithIsolationLevel). Only one READ WRITE SERIALIZABLE
+// transaction can be active at a time, so another connection that changes the
+// database waits for it to end (for up to 5 seconds, or WithLockTimeout, then
+// it's a 40001 serialization failure, or until its context is done).
+// REPEATABLE READ runs as SERIALIZABLE, READ UNCOMMITTED is always READ ONLY,
+// and sql.TxOptions.ReadOnly starts a READ ONLY transaction. See
 // https://vsql.readthedocs.io/en/latest/transactions.html
 //
 // A transaction can have savepoints, which are SQL statements:
@@ -126,6 +126,20 @@
 // transaction it's in continues. Fetching each row of a query is canceled by
 // the context of the query.
 //
+// # Connection options
+//
+// A Connector can have options, which are set on each connection that it
+// opens (see Option):
+//
+//	c := vsql.NewConnector("test.vsql",
+//		vsql.WithLockTimeout(time.Second),
+//		vsql.WithCacheSize(10000))
+//	db := sql.OpenDB(c)
+//
+// They are the lock timeout, the CREATE INDEX timeout, the default isolation
+// level, the cache size, the page size of a new file and F_FULLFSYNC on macOS
+// (see https://vsql.readthedocs.io/en/latest/libvsql.h.html for each).
+//
 // # Build
 //
 // Build describes the version of libvsql that's compiled into the package.
@@ -164,11 +178,26 @@ func (d *Driver) OpenConnector(name string) (driver.Connector, error) {
 // Connector connects to a database. It can be used with sql.OpenDB.
 type Connector struct {
 	name string
+
+	// attrs are the connection options, which are set before each connection
+	// is opened. isolation is the isolation level of sql.LevelDefault.
+	attrs     []connectAttr
+	isolation sql.IsolationLevel
+
+	// err is the error of an option that isn't valid, which is the error of
+	// each connection.
+	err error
 }
 
-// NewConnector is a connector for a database file, or ":memory:".
-func NewConnector(name string) *Connector {
-	return &Connector{name: name}
+// NewConnector is a connector for a database file, or ":memory:", with
+// connection options (see Option).
+func NewConnector(name string, options ...Option) *Connector {
+	c := &Connector{name: name}
+	for _, option := range options {
+		option(c)
+	}
+
+	return c
 }
 
 // Connect opens a new connection to the database.
@@ -176,8 +205,17 @@ func (c *Connector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if c.err != nil {
+		return nil, c.err
+	}
 
-	return connect(c.name)
+	conn, err := connect(c.name, c.attrs...)
+	if err != nil {
+		return nil, err
+	}
+	conn.isolation = c.isolation
+
+	return conn, nil
 }
 
 // Driver is the vsql driver.
