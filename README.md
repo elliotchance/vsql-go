@@ -101,6 +101,20 @@ db := sql.OpenDB(c)
 rows, err := db.Query("SELECT product_name, no_pennies(price) AS total FROM products")
 ```
 
+An `INTERVAL` argument is a string (such as `"1-02"` for an
+`INTERVAL YEAR TO MONTH`). An `INTERVAL` result can be a string, which is its
+value (`"1-2"`) or a literal (`"INTERVAL '1-2' YEAR TO MONTH"`), or a
+`time.Duration` for a day-time interval:
+
+```go
+// minutes is an INTERVAL HOUR TO MINUTE, such as 1:30 for minutes(90).
+c.CreateFunction(`CREATE FUNCTION minutes(n INTEGER)
+	RETURNS INTERVAL HOUR TO MINUTE LANGUAGE C NO SQL EXTERNAL`,
+	func(args []driver.Value) (driver.Value, error) {
+		return time.Duration(args[0].(int64)) * time.Minute, nil
+	})
+```
+
 ## Virtual tables
 
 A Go function can provide the rows of a virtual table each time it's read, which

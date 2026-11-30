@@ -20,6 +20,12 @@ import (
 // NULL. Any type that database/sql accepts as an argument can be returned,
 // such as an int or a driver.Valuer. If it returns an error, the statement
 // fails with it (see Connector.CreateFunction).
+//
+// An INTERVAL argument is a string, such as "1-02" for an INTERVAL YEAR TO
+// MONTH. An INTERVAL result can be a string, which is its value (such as
+// "1-2") or a literal (such as "INTERVAL '1-2' YEAR TO MONTH"), or a
+// time.Duration for a day-time interval, in the fields of the return type
+// (such as "1:30" for 90 minutes as an INTERVAL HOUR TO MINUTE).
 type Function func(args []driver.Value) (driver.Value, error)
 
 // VirtualTable provides the rows of a virtual table (see
@@ -180,23 +186,29 @@ type routine struct {
 // the function is created. It's nil if they can't be found.
 func (c *conn) routines() map[string]routine {
 	r, err := c.QueryContext(context.Background(),
-		"SELECT SPECIFIC_NAME, ROUTINE_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.ROUTINES", nil)
+		"SELECT SPECIFIC_NAME, ROUTINE_NAME, DATA_TYPE, INTERVAL_TYPE FROM INFORMATION_SCHEMA.ROUTINES", nil)
 	if err != nil {
 		return nil
 	}
 	defer r.Close()
 
 	routines := map[string]routine{}
-	row := make([]driver.Value, 3)
+	row := make([]driver.Value, 4)
 	for r.Next(row) == nil {
-		routines[row[0].(string)] = routine{name: row[1].(string), dataType: dataTypes[row[2].(string)]}
+		// An interval's DATA_TYPE is only "INTERVAL", and its fields (such as
+		// "HOUR TO MINUTE") are the INTERVAL_TYPE.
+		dataType := row[2].(string)
+		if fields, ok := row[3].(string); ok {
+			dataType += " " + fields
+		}
+		routines[row[0].(string)] = routine{name: row[1].(string), dataType: dataTypes[dataType]}
 	}
 
 	return routines
 }
 
-// dataTypes are the types of the names in INFORMATION_SCHEMA (DATA_TYPE). An
-// interval is only "INTERVAL", so it's not known.
+// dataTypes are the types of the names in INFORMATION_SCHEMA (DATA_TYPE, and
+// the INTERVAL_TYPE of an interval, such as "INTERVAL HOUR TO MINUTE").
 var dataTypes = func() map[string]int {
 	types := map[string]int{}
 	for dataType, name := range typeNames {
