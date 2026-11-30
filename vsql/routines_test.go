@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"path/filepath"
 	"reflect"
@@ -134,6 +135,11 @@ func TestFunction(t *testing.T) {
 		{"VALUES echo_binary(CAST(? AS BLOB))", []any{longBinary}, longBinary},
 		{"VALUES echo_binary(CAST(X'' AS BLOB))", nil, []byte{}},
 		{"VALUES echo_binary(CAST(NULL AS BLOB))", nil, nil},
+		// A large object parameter accepts any string of its kind.
+		{"VALUES echo_text('abc')", nil, "abc"},
+		{"VALUES echo_text(CAST(? AS VARCHAR(10)))", []any{"abc"}, "abc"},
+		{"VALUES echo_binary(X'0102')", nil, []byte{1, 2}},
+		{"VALUES echo_binary(CAST(? AS VARBINARY(10)))", []any{[]byte{3}}, []byte{3}},
 		{"VALUES echo_date(DATE '2026-11-28')", nil, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)},
 		{"VALUES echo_time(TIME '10:20:30.5')", nil, time.Date(0, 1, 1, 10, 20, 30, 500000000, time.UTC)},
 		{"VALUES echo_time_tz(TIME '10:20:30+05:30')", nil,
@@ -162,6 +168,60 @@ func TestFunction(t *testing.T) {
 	}
 }
 
+func TestIntervalFunction(t *testing.T) {
+	c := vsql.NewConnector(":memory:")
+	c.CreateFunction(`CREATE FUNCTION intervals(ym INTERVAL YEAR TO MONTH, ds INTERVAL DAY(2) TO SECOND(3), h INTERVAL HOUR)
+		RETURNS VARCHAR(100) LANGUAGE C NO SQL EXTERNAL`,
+		func(args []driver.Value) (driver.Value, error) {
+			return fmt.Sprintf("%#v", args), nil
+		})
+	c.CreateFunction("CREATE FUNCTION ym(which INTEGER) RETURNS INTERVAL YEAR TO MONTH LANGUAGE C NO SQL EXTERNAL",
+		func(args []driver.Value) (driver.Value, error) {
+			if args[0].(int64) == 1 {
+				return "1-2", nil
+			}
+			return "INTERVAL '-3-4' YEAR TO MONTH", nil
+		})
+	c.CreateFunction("CREATE FUNCTION hm(minutes INTEGER) RETURNS INTERVAL HOUR TO MINUTE LANGUAGE C NO SQL EXTERNAL",
+		func(args []driver.Value) (driver.Value, error) {
+			return time.Duration(args[0].(int64)) * time.Minute, nil
+		})
+	c.CreateFunction("CREATE FUNCTION ds(seconds DOUBLE PRECISION) RETURNS INTERVAL DAY TO SECOND(1) LANGUAGE C NO SQL EXTERNAL",
+		func(args []driver.Value) (driver.Value, error) {
+			return time.Duration(args[0].(float64) * float64(time.Second)), nil
+		})
+	c.CreateFunction("CREATE FUNCTION hm_seconds() RETURNS INTERVAL HOUR TO MINUTE LANGUAGE C NO SQL EXTERNAL",
+		func(args []driver.Value) (driver.Value, error) {
+			return 90 * time.Second, nil
+		})
+	db := openConnector(t, c)
+
+	for _, test := range []struct {
+		query string
+		want  any
+	}{
+		{"VALUES intervals(INTERVAL '1-2' YEAR TO MONTH, INTERVAL '-3 04:05:06.5' DAY TO SECOND(3), CAST(NULL AS INTERVAL HOUR))",
+			`[]driver.Value{"1-02", "-3 04:05:06.500", driver.Value(nil)}`},
+		{"VALUES ym(1)", "1-02"},
+		{"VALUES ym(2)", "-3-04"},
+		{"VALUES hm(90)", "1:30"},
+		{"VALUES hm(-1500)", "-25:00"},
+		{"VALUES ds(93784.5)", "1 02:03:04.5"},
+	} {
+		if got := queryValue(t, db, test.query); !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: got %#v, want %#v", test.query, got, test.want)
+		}
+	}
+
+	// A time.Duration is in the fields of the return type, so it can't have
+	// a part that's smaller than the last one.
+	_, err := db.Exec("VALUES hm_seconds()")
+	want := "result of HM_SECONDS: 1m30s isn't a whole number of minutes for INTERVAL HOUR TO MINUTE"
+	if e := wantSQLState(t, err, vsql.ExternalRoutineError); e.Message != want {
+		t.Errorf("got message %q, want %q", e.Message, want)
+	}
+}
+
 func TestFunctionErrors(t *testing.T) {
 	c := vsql.NewConnector(":memory:")
 	c.CreateFunction("CREATE FUNCTION fails() RETURNS INTEGER LANGUAGE C NO SQL EXTERNAL", func(args []driver.Value) (driver.Value, error) {
@@ -186,6 +246,12 @@ func TestFunctionErrors(t *testing.T) {
 	c.CreateFunction("CREATE FUNCTION not_decimal(x INTEGER) RETURNS NUMERIC(5, 2) LANGUAGE C NO SQL EXTERNAL", func(args []driver.Value) (driver.Value, error) {
 		return big.NewRat(1, 3), nil
 	})
+	c.CreateFunction("CREATE FUNCTION not_a_number() RETURNS DOUBLE PRECISION LANGUAGE C NO SQL EXTERNAL", func(args []driver.Value) (driver.Value, error) {
+		return math.NaN(), nil
+	})
+	c.CreateFunction("CREATE FUNCTION infinity() RETURNS DOUBLE PRECISION LANGUAGE C NO SQL EXTERNAL", func(args []driver.Value) (driver.Value, error) {
+		return math.Inf(-1), nil
+	})
 	db := openConnector(t, c)
 
 	for _, test := range []struct {
@@ -202,6 +268,9 @@ func TestFunctionErrors(t *testing.T) {
 			"result of UNSUPPORTED: unsupported type struct {}, a struct"},
 		{"VALUES not_decimal(1)", vsql.ExternalRoutineError,
 			"result of NOT_DECIMAL: *big.Rat isn't a finite decimal"},
+		// NaN and infinity can't be SQL values.
+		{"VALUES not_a_number()", vsql.NumericValueOutOfRangeError, "numeric value out of range"},
+		{"VALUES infinity()", vsql.NumericValueOutOfRangeError, "numeric value out of range"},
 	} {
 		_, err := db.Exec(test.query)
 		if e := wantSQLState(t, err, test.sqlstate); e.Message != test.message {
