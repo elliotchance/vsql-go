@@ -98,6 +98,7 @@
 //	TIME (WITH TIME ZONE)      time.Time time.Time
 //	TIMESTAMP (WITH TIME ZONE) time.Time time.Time
 //	INTERVAL ...               string    string
+//	JSON                       string    string
 //
 // The ScanType of a nullable column is the sql.Null type (such as
 // sql.NullInt32), except for a binary string, which is a nil []byte when it's
@@ -106,7 +107,9 @@
 // in UTC (WITH TIME ZONE has the offset as its location), and a TIME is on
 // January 1, year 0. An INTERVAL is the string in its literal, such as "1-02"
 // for INTERVAL '1-02' YEAR(2) TO MONTH, and its DatabaseTypeName (such as
-// "INTERVAL YEAR TO MONTH") has its fields.
+// "INTERVAL YEAR TO MONTH") has its fields. A JSON is its text, without white
+// space (such as `{"a":[1,2]}`), and the JSON null is "null". There are no
+// JSON parameters: a string is parsed as JSON with JSON(?) in the SQL.
 //
 // The Length of a column type is the maximum number of characters of a
 // character string, or the maximum number of octets of a binary string

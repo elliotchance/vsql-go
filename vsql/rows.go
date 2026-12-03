@@ -190,8 +190,8 @@ func parse(s string, dataType int) (driver.Value, error) {
 		return time.Parse(layoutTimestampWithTimezone, s)
 	}
 
-	// CHARACTER, CHARACTER VARYING, CHARACTER LARGE OBJECT, DECIMAL, NUMERIC
-	// and DECFLOAT.
+	// CHARACTER, CHARACTER VARYING, CHARACTER LARGE OBJECT, DECIMAL, NUMERIC,
+	// DECFLOAT and JSON (the JSON text).
 	return s, nil
 }
 
@@ -223,6 +223,7 @@ var typeNames = map[int]string{
 	typeVarbinary:             "BINARY VARYING",
 	typeBlob:                  "BINARY LARGE OBJECT",
 	typeClob:                  "CHARACTER LARGE OBJECT",
+	typeJSON:                  "JSON",
 
 	typeIntervalYear:           "INTERVAL YEAR",
 	typeIntervalMonth:          "INTERVAL MONTH",

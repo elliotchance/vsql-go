@@ -99,6 +99,10 @@ func TestColumnValues(t *testing.T) {
 		{"INTERVAL '-3' DAY", "-3", "INTERVAL DAY", sql.NullString{}},
 		{"INTERVAL '3 04:05:06.5' DAY TO SECOND(3)", "3 04:05:06.500", "INTERVAL DAY TO SECOND", sql.NullString{}},
 		{"INTERVAL '90' MINUTE", "90", "INTERVAL MINUTE", sql.NullString{}},
+		{`JSON('{"a": [1, 2]}')`, `{"a":[1,2]}`, "JSON", sql.NullString{}},
+		{"JSON('[true, 1.5, \"x\"]')", `[true,1.5,"x"]`, "JSON", sql.NullString{}},
+		{"JSON('null')", "null", "JSON", sql.NullString{}},
+		{"CAST(NULL AS JSON)", nil, "JSON", sql.NullString{}},
 	} {
 		t.Run(test.expr, func(t *testing.T) {
 			rows, err := db.Query("VALUES " + test.expr)
@@ -179,6 +183,59 @@ func TestColumnTypes(t *testing.T) {
 	}
 	if scanType := types[3].ScanType(); scanType != reflect.TypeOf([]byte(nil)) {
 		t.Errorf("D has ScanType %s", scanType)
+	}
+}
+
+func TestJSON(t *testing.T) {
+	db := openMemory(t)
+	exec(t, db, "CREATE TABLE docs (id INTEGER NOT NULL, j JSON)")
+	exec(t, db, `INSERT INTO docs VALUES (1, JSON('{"a": [1, 2]}')), (2, JSON('null')), (3, NULL)`)
+	exec(t, db, "INSERT INTO docs VALUES (4, JSON(?))", `[ "x", {"b" : true} ]`)
+
+	_, err := db.Exec("INSERT INTO docs VALUES (5, JSON('{'))")
+	if got := sqlState(err); got != vsql.InvalidJSONTextError {
+		t.Errorf("invalid JSON is %s (%v)", got, err)
+	}
+
+	rows, err := db.Query("SELECT j FROM docs ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name := types[0].DatabaseTypeName(); name != "JSON" {
+		t.Errorf("DatabaseTypeName is %s", name)
+	}
+	if scanType := types[0].ScanType(); scanType != reflect.TypeOf(sql.NullString{}) {
+		t.Errorf("ScanType is %s", scanType)
+	}
+	if nullable, ok := types[0].Nullable(); !nullable || !ok {
+		t.Errorf("J isn't nullable (%v, %v)", nullable, ok)
+	}
+	if length, ok := types[0].Length(); ok {
+		t.Errorf("J has length %d", length)
+	}
+
+	var got []any
+	for rows.Next() {
+		var j sql.NullString
+		if err := rows.Scan(&j); err != nil {
+			t.Fatal(err)
+		}
+		if j.Valid {
+			got = append(got, j.String)
+		} else {
+			got = append(got, nil)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []any{`{"a":[1,2]}`, "null", nil, `["x",{"b":true}]`}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %#v, want %#v", got, want)
 	}
 }
 
