@@ -556,6 +556,7 @@ const (
 	typeVarbinary             = C.SQL_VARBINARY
 	typeBlob                  = C.SQL_BLOB
 	typeClob                  = C.SQL_CLOB
+	typeJSON                  = C.SQL_JSON
 
 	// The concise codes of the intervals (SQL_INTERVAL is the verbose type of
 	// any of them).

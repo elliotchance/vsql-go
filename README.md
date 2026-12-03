@@ -42,6 +42,9 @@ What the driver supports beyond the basics:
 - Binary strings (`BINARY`, `BINARY VARYING` and `BINARY LARGE OBJECT`) are
   `[]byte`. `CHARACTER LARGE OBJECT`, `DECFLOAT` and `INTERVAL` values are
   strings (an interval such as `'1-02'`).
+- A `JSON` value is a string of its JSON text, without white space (such as
+  `{"a":[1,2]}`), and the JSON null is `"null"`. A string parameter is parsed
+  as JSON with `JSON(?)`.
 - Transactions are `SERIALIZABLE` by default (the same as vsql), and can be
   `READ ONLY`. Savepoints are SQL statements, including
   `ROLLBACK TO SAVEPOINT`.

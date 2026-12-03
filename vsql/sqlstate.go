@@ -127,6 +127,7 @@ const (
 	InvalidRowCountInResultOffsetClauseError SQLState = "2201X"
 	InvalidEscapeSequenceError               SQLState = "22025"
 	TrimError                                SQLState = "22027"
+	InvalidJSONTextError                     SQLState = "22032"
 
 	// Class 23: integrity constraint violation.
 	NotNullViolationError    SQLState = "23502"
