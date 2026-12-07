@@ -41,48 +41,50 @@ func TestLockTimeout(t *testing.T) {
 }
 
 func TestIsolationLevelOption(t *testing.T) {
-	// The file has to exist, since connecting to a new database fails when
-	// the default is READ UNCOMMITTED
-	// (https://github.com/elliotchance/vsql/issues/1947).
-	path := filepath.Join(t.TempDir(), "test.vsql")
-	db := sql.OpenDB(vsql.NewConnector(path))
-	if _, err := db.Exec("CREATE TABLE foo (x INTEGER)"); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	// A new file and ":memory:" can be opened with READ UNCOMMITTED.
+	for _, path := range []string{filepath.Join(t.TempDir(), "test.vsql"), ":memory:"} {
+		t.Run(path, func(t *testing.T) {
+			db := sql.OpenDB(vsql.NewConnector(path, vsql.WithIsolationLevel(sql.LevelReadUncommitted)))
+			db.SetMaxOpenConns(1)
+			defer db.Close()
 
-	db = sql.OpenDB(vsql.NewConnector(path, vsql.WithIsolationLevel(sql.LevelReadUncommitted)))
-	db.SetMaxOpenConns(1)
-	defer db.Close()
+			// Another level can still be chosen.
+			tx, err := db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("CREATE TABLE foo (x INTEGER)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("INSERT INTO foo (x) VALUES (1)"); err != nil {
+				t.Error(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
 
-	// A statement outside of a transaction is READ UNCOMMITTED, which is
-	// READ ONLY.
-	if _, err := db.Exec("INSERT INTO foo (x) VALUES (1)"); sqlState(err) != vsql.ReadOnlyTransactionError {
-		t.Errorf("got %v", err)
-	}
+			// A statement outside of a transaction is READ UNCOMMITTED, which
+			// is READ ONLY.
+			if _, err := db.Exec("INSERT INTO foo (x) VALUES (2)"); sqlState(err) != vsql.ReadOnlyTransactionError {
+				t.Errorf("got %v", err)
+			}
+			var count int
+			if err := db.QueryRow("SELECT COUNT(*) FROM foo").Scan(&count); err != nil || count != 1 {
+				t.Errorf("got %d, %v", count, err)
+			}
 
-	// So is sql.LevelDefault.
-	tx, err := db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("INSERT INTO foo (x) VALUES (1)"); sqlState(err) != vsql.ReadOnlyTransactionError {
-		t.Errorf("got %v", err)
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-
-	// Another level can still be chosen.
-	tx, err = db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("INSERT INTO foo (x) VALUES (1)"); err != nil {
-		t.Error(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
+			// So is sql.LevelDefault.
+			tx, err = db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec("INSERT INTO foo (x) VALUES (2)"); sqlState(err) != vsql.ReadOnlyTransactionError {
+				t.Errorf("got %v", err)
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

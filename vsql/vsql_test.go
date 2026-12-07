@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -1018,6 +1019,25 @@ func TestPersistence(t *testing.T) {
 	}
 	if x != "saved" {
 		t.Errorf("got %q", x)
+	}
+}
+
+// TestLongPath connects to a new file with a path that's longer than 128
+// octets.
+func TestLongPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("d", 100), strings.Repeat("e", 100))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "test.vsql")
+	db, err := sql.Open("vsql", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec(t, db, "CREATE TABLE foo (x INTEGER)")
+	if _, err := os.Stat(path); err != nil {
+		t.Error(err)
 	}
 }
 

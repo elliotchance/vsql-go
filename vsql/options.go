@@ -69,8 +69,7 @@ var isolationLevels = map[sql.IsolationLevel]int{
 // (which is SERIALIZABLE without this option).
 //
 // READ UNCOMMITTED is always READ ONLY, so it makes the connection read only
-// (unless a transaction is started with another level), and connecting to a
-// new database fails (https://github.com/elliotchance/vsql/issues/1947).
+// (unless a transaction is started with another level).
 func WithIsolationLevel(level sql.IsolationLevel) Option {
 	return func(c *Connector) {
 		isolationLevel, ok := isolationLevels[level]
