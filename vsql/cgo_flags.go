@@ -3,10 +3,10 @@
 package vsql
 
 // The libraries that V used to link libvsql, from the vsql.mk file of the
-// amalgamation of vsql v1.9.88:
+// amalgamation of vsql v1.10.97:
 //
-//   libvsql.c SHA-256 30691ca19dd528f19f2ad88585e7d7268ff2ea031829bed93a942a608fe89aa8
-//   libvsql.h SHA-256 cbbdef365417b73e8cf9f9df297badda2b546754173413ca847a23b76e7dc9c2
+//   libvsql.c SHA-256 f795d7bbceb3c3c7741d689f43ae8d910d8ffd2c13dfede5f2b1922d9a870fa2
+//   libvsql.h SHA-256 f19d5b06e7c7f953201d3aecc3722fa6c840ee4904b3a94a577ca6a44e5cecd6
 
 // #cgo linux,amd64 LDFLAGS: -ldl -lpthread -lm
 // #cgo linux,arm64 LDFLAGS: -ldl -lpthread -lm
